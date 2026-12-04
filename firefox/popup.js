@@ -7,7 +7,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (!api) return;
 
   // DOM Elements
-  const masterToggle = document.getElementById('master-toggle');
   const masterStatusText = document.getElementById('master-status-text');
   const btnOpenDashboard = document.getElementById('btn-open-dashboard');
   const btnToggleUrlBox = document.getElementById('btn-toggle-url-box');
@@ -69,8 +68,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       await api.storage.local.set({ scripts: allScripts });
     }
 
-    // Master switch
-    masterToggle.checked = masterEnabled;
+    // Status text
     if (masterEnabled) {
       masterStatusText.textContent = 'Active';
       masterStatusText.classList.remove('disabled');
@@ -169,18 +167,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     return el;
   }
-
-  // Master Switch Event
-  masterToggle.addEventListener('change', async (e) => {
-    const isEnabled = e.target.checked;
-    const data = await api.storage.local.get(['settings']);
-    const settings = data.settings || {};
-    settings.masterEnabled = isEnabled;
-    await api.storage.local.set({ settings });
-
-    showToast(isEnabled ? 'Engine Active' : 'Engine Paused');
-    loadAndRender();
-  });
 
   // Open Dashboard button
   btnOpenDashboard.addEventListener('click', () => {

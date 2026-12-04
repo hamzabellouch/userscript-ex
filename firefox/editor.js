@@ -53,7 +53,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   const btnDashCreateTemplate = document.getElementById('btn-dash-create-template');
 
   // DOM Elements - Tab 4: Settings
-  const settingsMasterToggle = document.getElementById('settings-master-toggle');
   const settingsBadgeToggle = document.getElementById('settings-badge-toggle');
   const settingsAutoupdateToggle = document.getElementById('settings-autoupdate-toggle');
   const btnExportBackup = document.getElementById('btn-export-backup');
@@ -98,6 +97,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
+  const sidebarBrandBtn = document.getElementById('sidebar-brand-btn');
+  if (sidebarBrandBtn) {
+    sidebarBrandBtn.addEventListener('click', () => switchTab('install'));
+    sidebarBrandBtn.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        switchTab('install');
+      }
+    });
+  }
+
   // Load state from storage
   async function loadData() {
     const data = await api.storage.local.get(['scripts', 'settings']);
@@ -110,8 +120,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     sidebarInstalledCount.textContent = allScripts.length;
 
     // Settings tab sync
-    const isMasterOn = settings.masterEnabled !== false;
-    settingsMasterToggle.checked = isMasterOn;
     settingsBadgeToggle.checked = settings.showBadgeCount !== false;
     settingsAutoupdateToggle.checked = settings.autoCheckUpdates !== false;
 
@@ -162,13 +170,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       card.className = `script-card ${script.enabled !== false ? 'active-card' : ''}`;
       card.dataset.id = script.id;
 
-      let avatarHtml = `<div class="card-avatar">JS</div>`;
-      if (script.icon) {
-        avatarHtml = `<div class="card-avatar"><img class="card-avatar-img" src="${escapeHtml(script.icon)}" alt=""></div>`;
-      } else if (script.name) {
-        avatarHtml = `<div class="card-avatar">${escapeHtml(script.name.charAt(0).toUpperCase())}</div>`;
-      }
-
       const matchChips = (script.matches || ['<all_urls>']).slice(0, 3).map(m => {
         return `<span class="match-chip" title="${escapeHtml(m)}">${escapeHtml(m)}</span>`;
       }).join('');
@@ -176,7 +177,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       card.innerHTML = `
         <div class="card-top">
           <div class="card-identity">
-            ${avatarHtml}
             <div class="card-header-info">
               <div class="card-title-row">
                 <span class="card-title" title="${escapeHtml(script.name)}">${escapeHtml(script.name)}</span>
@@ -229,14 +229,6 @@ document.addEventListener('DOMContentLoaded', async () => {
           </div>
         </div>
       `;
-
-      // Card Avatar Image Fallback
-      const avatarImg = card.querySelector('.card-avatar-img');
-      if (avatarImg) {
-        avatarImg.addEventListener('error', () => {
-          if (avatarImg.parentNode) avatarImg.parentNode.textContent = 'JS';
-        }, { once: true });
-      }
 
       // Card Events
       const cardToggle = card.querySelector('.card-toggle');
@@ -367,7 +359,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const code = codeTextarea.value;
     const nameRegex = /^(\/\/\s*@name\s+).*$/m;
     if (nameRegex.test(code)) {
-      codeTextarea.value = code.replace(nameRegex, `$1${newName}`);
+      codeTextarea.value = code.replace(nameRegex, (_, prefix) => prefix + newName);
     }
     inspectMetadataLive();
   });
@@ -389,16 +381,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
-  // Accurate Syntax Validator for Userscripts (handles quotes, escaped chars, comments, brackets without eval)
+  // Accurate Syntax Validator for Userscripts (handles quotes, regexes, escaped chars, comments, brackets without eval)
   function validateScriptSyntax(code) {
     if (!code || !code.trim()) {
       return { valid: false, message: 'Empty script' };
     }
 
+    const regexKeywords = new Set(['return', 'typeof', 'void', 'delete', 'throw', 'new', 'in', 'of', 'instanceof', 'case', 'else', 'yield', 'await']);
     let inLineComment = false;
     let inBlockComment = false;
     let inString = null;
+    let inRegex = false;
+    let inRegexClass = false;
     let isEscaped = false;
+    let lastTokenType = 'operator'; // 'operator' | 'value'
     const stack = [];
 
     for (let i = 0; i < code.length; i++) {
@@ -420,6 +416,25 @@ document.addEventListener('DOMContentLoaded', async () => {
         continue;
       }
 
+      if (inRegex) {
+        if (isEscaped) {
+          isEscaped = false;
+        } else if (ch === '\\') {
+          isEscaped = true;
+        } else if (ch === '[' && !inRegexClass) {
+          inRegexClass = true;
+        } else if (ch === ']' && inRegexClass) {
+          inRegexClass = false;
+        } else if (ch === '/' && !inRegexClass) {
+          inRegex = false;
+          lastTokenType = 'value';
+          while (i + 1 < code.length && /[a-z]/i.test(code[i + 1])) i++;
+        } else if (ch === '\n' || ch === '\r') {
+          return { valid: false, message: 'Unclosed regular expression (/.../)' };
+        }
+        continue;
+      }
+
       if (inString) {
         if (isEscaped) {
           isEscaped = false;
@@ -427,9 +442,13 @@ document.addEventListener('DOMContentLoaded', async () => {
           isEscaped = true;
         } else if (ch === inString) {
           inString = null;
+          lastTokenType = 'value';
         }
         continue;
       }
+
+      // Skip whitespace
+      if (/\s/.test(ch)) continue;
 
       // Check comments
       if (ch === '/' && next === '/') {
@@ -444,6 +463,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         continue;
       }
 
+      // Check regex literal vs division
+      if (ch === '/' && lastTokenType === 'operator') {
+        inRegex = true;
+        inRegexClass = false;
+        isEscaped = false;
+        continue;
+      }
+
       // Check strings
       if (ch === "'" || ch === '"' || ch === '`') {
         inString = ch;
@@ -451,26 +478,52 @@ document.addEventListener('DOMContentLoaded', async () => {
         continue;
       }
 
+      // Check identifiers / keywords
+      if (/[a-zA-Z_$]/.test(ch)) {
+        let j = i + 1;
+        while (j < code.length && /[a-zA-Z0-9_$]/.test(code[j])) j++;
+        const word = code.slice(i, j);
+        lastTokenType = regexKeywords.has(word) ? 'operator' : 'value';
+        i = j - 1;
+        continue;
+      }
+
+      // Check numbers
+      if (/[0-9]/.test(ch)) {
+        while (i + 1 < code.length && /[0-9a-fA-FxXoObBn._]/.test(code[i + 1])) i++;
+        lastTokenType = 'value';
+        continue;
+      }
+
       // Check brackets
       if (ch === '(' || ch === '{' || ch === '[') {
         stack.push(ch);
+        lastTokenType = 'operator';
       } else if (ch === ')') {
         if (stack.length === 0 || stack.pop() !== '(') {
           return { valid: false, message: 'Unmatched closing parenthesis ")"' };
         }
+        lastTokenType = 'value';
       } else if (ch === '}') {
         if (stack.length === 0 || stack.pop() !== '{') {
           return { valid: false, message: 'Unmatched closing brace "}"' };
         }
+        lastTokenType = 'operator';
       } else if (ch === ']') {
         if (stack.length === 0 || stack.pop() !== '[') {
           return { valid: false, message: 'Unmatched closing bracket "]"' };
         }
+        lastTokenType = 'value';
+      } else {
+        lastTokenType = 'operator';
       }
     }
 
     if (inBlockComment) {
       return { valid: false, message: 'Unclosed block comment (/* ... */)' };
+    }
+    if (inRegex) {
+      return { valid: false, message: 'Unclosed regular expression (/.../)' };
     }
     if (inString) {
       return { valid: false, message: `Unclosed string literal (${inString})` };
@@ -489,6 +542,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const code = codeTextarea.value || '';
     const meta = UserscriptEngine.parseUserScriptMeta(code);
 
+    if (document.activeElement !== editorNameInput && meta.name) {
+      editorNameInput.value = meta.name;
+    }
     metaDisplayName.textContent = meta.name || editorNameInput.value || 'Untitled';
     metaDisplayVersion.textContent = `v${meta.version || '1.0.0'}`;
     editorVersionTag.textContent = `v${meta.version || '1.0.0'}`;
@@ -562,6 +618,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const meta = UserscriptEngine.parseUserScriptMeta(code);
     const scriptName = meta.name || editorNameInput.value || 'My Script';
+    const existingScript = currentEditingScriptId ? allScripts.find(s => s.id === currentEditingScriptId) : null;
 
     const scriptObj = {
       id: currentEditingScriptId || UserscriptEngine.generateScriptId(),
@@ -579,7 +636,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       requires: meta.requires,
       code: code,
       meta: meta,
-      enabled: true
+      enabled: existingScript ? existingScript.enabled !== false : true
     };
 
     btnEditorSave.textContent = 'Saving...';
@@ -764,7 +821,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   btnCreateNewScript.addEventListener('click', () => {
-    openInEditor(null);
+    switchTab('install');
   });
 
   // Check All Updates Action
@@ -800,12 +857,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // Tab 4: Settings Toggles
-  settingsMasterToggle.addEventListener('change', async (e) => {
-    settings.masterEnabled = e.target.checked;
-    await api.storage.local.set({ settings });
-    showToast(settings.masterEnabled ? 'Master Engine Enabled' : 'Master Engine Paused');
-  });
-
   settingsBadgeToggle.addEventListener('change', async (e) => {
     settings.showBadgeCount = e.target.checked;
     await api.storage.local.set({ settings });
@@ -873,9 +924,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         let importedCount = 0;
         for (const s of importedScripts) {
           if (!s || !s.code) continue;
+          const meta = UserscriptEngine.parseUserScriptMeta(s.code);
+          s.id = s.id || UserscriptEngine.generateScriptId();
+          s.meta = meta;
+          s.name = s.name || meta.name || 'Untitled Script';
+          s.version = s.version || meta.version || '1.0.0';
+          s.matches = (s.matches && s.matches.length > 0) ? s.matches : meta.matches;
           const idx = existingScripts.findIndex(ex => ex.id === s.id || (ex.name === s.name && ex.namespace === s.namespace));
           if (idx >= 0) {
-            existingScripts[idx] = s;
+            existingScripts[idx] = { ...s, id: existingScripts[idx].id || s.id };
           } else {
             existingScripts.push(s);
           }

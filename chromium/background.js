@@ -20,6 +20,8 @@ async function initStorage() {
       autoCheckUpdates: true,
       showBadgeCount: true
     };
+  } else if (data.settings.masterEnabled === false) {
+    updates.settings = { ...data.settings, masterEnabled: true };
   }
 
   if (!data.scriptStorage) {
@@ -221,6 +223,45 @@ function buildUserScriptCode(script, initialStorage = {}) {
   const __scriptStorage = ${jsonStorage};
   const __scriptMeta = ${jsonMeta};
 
+  // Verify URL matches script rules (protects against <all_urls> fallback in chrome.userScripts)
+  function __patternToRegExp(pattern) {
+    if (!pattern) return null;
+    pattern = String(pattern).trim();
+    if (pattern.startsWith('/') && pattern.endsWith('/') && pattern.length > 2) {
+      try { return new RegExp(pattern.slice(1, -1)); } catch (_) { return null; }
+    }
+    if (pattern === '<all_urls>') return /^(?:https?|file|ftp):\\/\\/.*$/i;
+    const m = pattern.match(/^(\\*|https?|file|ftp):\\/\\/(\\*|\\*\\.[^/*]+|[^/*]*?)(\\/.*)?$/i);
+    if (m) {
+      const scheme = m[1] === '*' ? 'https?' : m[1].replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&');
+      const host = !m[2] || m[2] === '*' ? '[^/]*' : (m[2].startsWith('*.')
+        ? '(?:[^/]+\\\\.)?' + m[2].slice(2).replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&')
+        : m[2].replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&'));
+      const path = (m[3] || '/*').replace(/[.+?^\${}()|[\\]\\\\]/g, '\\\\$&').replace(/\\*/g, '.*');
+      return new RegExp('^' + scheme + ':\\\\/\\\\/' + host + path + '$', 'i');
+    }
+    const escaped = pattern.replace(/[.+?^\${}()|[\\]\\\\]/g, '\\\\$&').replace(/\\*/g, '.*');
+    return new RegExp('^' + escaped + '$', 'i');
+  }
+
+  function __isUrlMatched(url, matches, includes, excludes) {
+    if (!url || /^(chrome|edge|about|chrome-extension|moz-extension|devtools|view-source|brave|opera|vivaldi):/i.test(url)) return false;
+    if (Array.isArray(excludes)) {
+      for (const ex of excludes) { const r = __patternToRegExp(ex); if (r && r.test(url)) return false; }
+    }
+    if (Array.isArray(matches)) {
+      for (const ma of matches) { const r = __patternToRegExp(ma); if (r && r.test(url)) return true; }
+    }
+    if (Array.isArray(includes)) {
+      for (const inc of includes) { const r = __patternToRegExp(inc); if (r && r.test(url)) return true; }
+    }
+    return false;
+  }
+
+  if (typeof window !== 'undefined' && window.location && window.location.href) {
+    if (!__isUrlMatched(window.location.href, __scriptMeta.matches, __scriptMeta.includes, __scriptMeta.excludes)) return;
+  }
+
   // Prevent multiple executions across isolated and main worlds
   if (typeof document !== 'undefined' && document.documentElement) {
     if (document.documentElement.hasAttribute('data-userscript-run-' + __scriptId)) return;
@@ -291,7 +332,10 @@ function buildUserScriptCode(script, initialStorage = {}) {
     const cb = __xmlHttpCallbacks[reqId];
     if (cb) {
       delete __xmlHttpCallbacks[reqId];
-      if (resp && resp.error) {
+      if (resp && resp.timeout) {
+        if (typeof cb.ontimeout === 'function') cb.ontimeout(resp);
+        else if (typeof cb.onerror === 'function') cb.onerror(resp);
+      } else if (resp && resp.error) {
         if (typeof cb.onerror === 'function') cb.onerror(resp);
       } else {
         if (typeof cb.onreadystatechange === 'function') cb.onreadystatechange(resp);
@@ -301,7 +345,7 @@ function buildUserScriptCode(script, initialStorage = {}) {
   });
 
   function GM_xmlhttpRequest(details) {
-    const reqId = 'xhr_' + (++__xmlHttpReqCounter) + '_' + Date.now();
+    const reqId = 'xhr_' + __scriptId + '_' + (++__xmlHttpReqCounter) + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
     __xmlHttpCallbacks[reqId] = details;
     let targetUrl = details.url;
     try {
@@ -415,8 +459,36 @@ async function initUserScriptsWorld() {
   }
 }
 
-// Synchronize all enabled scripts with chrome.userScripts API
+// Serialize storage writes to prevent race conditions on concurrent GM_setValue/GM_deleteValue
+let storageWriteQueue = Promise.resolve();
+function enqueueStorageWrite(fn) {
+  const next = storageWriteQueue.then(fn, fn);
+  storageWriteQueue = next.catch(() => {});
+  return next;
+}
+
+// Synchronize all enabled scripts with chrome.userScripts API (coalesced with lock)
+let syncInProgress = false;
+let syncPending = false;
 async function syncUserScripts() {
+  if (syncInProgress) {
+    syncPending = true;
+    return true;
+  }
+  syncInProgress = true;
+  try {
+    let result = true;
+    do {
+      syncPending = false;
+      result = await _doSyncUserScripts();
+    } while (syncPending);
+    return result;
+  } finally {
+    syncInProgress = false;
+  }
+}
+
+async function _doSyncUserScripts() {
   if (typeof chrome === 'undefined' || !chrome.userScripts || !chrome.userScripts.register) {
     return false;
   }
@@ -553,7 +625,7 @@ function handleMessage(message, sender, sendResponse) {
   }
 
   if (action === 'setGMValue') {
-    (async () => {
+    enqueueStorageWrite(async () => {
       const { scriptId, key, value } = message;
       if (!scriptId || !key) {
         sendResponse({ success: false });
@@ -565,12 +637,12 @@ function handleMessage(message, sender, sendResponse) {
       storage[scriptId][key] = value;
       await chrome.storage.local.set({ scriptStorage: storage });
       sendResponse({ success: true });
-    })();
+    });
     return true;
   }
 
   if (action === 'deleteGMValue') {
-    (async () => {
+    enqueueStorageWrite(async () => {
       const { scriptId, key } = message;
       if (!scriptId || !key) {
         sendResponse({ success: false });
@@ -583,7 +655,7 @@ function handleMessage(message, sender, sendResponse) {
         await chrome.storage.local.set({ scriptStorage: storage });
       }
       sendResponse({ success: true });
-    })();
+    });
     return true;
   }
 
@@ -633,7 +705,11 @@ function handleMessage(message, sender, sendResponse) {
           finalUrl: response.url
         });
       } catch (err) {
-        sendResponse({ error: err.message || 'Request failed' });
+        if (err && err.name === 'AbortError') {
+          sendResponse({ error: 'Request timed out', timeout: true });
+        } else {
+          sendResponse({ error: err.message || 'Request failed' });
+        }
       }
     })();
     return true;
@@ -646,13 +722,7 @@ function handleMessage(message, sender, sendResponse) {
         world: 'MAIN',
         func: (code) => {
           try {
-            const script = document.createElement('script');
-            script.textContent = code;
-            const target = document.head || document.documentElement || document.body;
-            if (target) {
-              target.appendChild(script);
-              script.remove();
-            }
+            (new Function(code))();
           } catch (e) {
             console.error('[Userscript Scripting Execution Error]:', e);
           }
@@ -668,11 +738,18 @@ function handleMessage(message, sender, sendResponse) {
 
   if (action === 'GM_notification') {
     const { text, title, image } = message;
-    chrome.notifications.create({
+    const notifOpts = {
       type: 'basic',
       iconUrl: image || 'icons/icon-128.png',
       title: title || 'Userscript Notification',
       message: text || ''
+    };
+    chrome.notifications.create(notifOpts, () => {
+      if (chrome.runtime.lastError && notifOpts.iconUrl !== 'icons/icon-128.png') {
+        chrome.notifications.create({ ...notifOpts, iconUrl: 'icons/icon-128.png' }, () => {
+          void chrome.runtime.lastError;
+        });
+      }
     });
     sendResponse({ success: true });
     return false;
@@ -773,13 +850,14 @@ function handleMessage(message, sender, sendResponse) {
         script.requires = meta.requires || script.requires || [];
         script.updatedAt = Date.now();
 
-        // Efficient requires caching
-        let requiredCode = script.requiredCode || [];
+        // Efficient requires caching: keep only still-referenced URLs and fetch missing ones
         const reqUrls = script.requires || [];
-        const existingUrls = (requiredCode || []).map(r => r.url);
-        const needsFetch = reqUrls.some(u => !existingUrls.includes(u));
-        if (needsFetch || (reqUrls.length > 0 && requiredCode.length === 0)) {
-          requiredCode = await fetchRequires(reqUrls);
+        let requiredCode = (script.requiredCode || []).filter(r => r && reqUrls.includes(r.url));
+        const existingUrls = requiredCode.map(r => r.url);
+        const missingUrls = reqUrls.filter(u => !existingUrls.includes(u));
+        if (missingUrls.length > 0) {
+          const fetched = await fetchRequires(missingUrls);
+          requiredCode = [...requiredCode, ...fetched];
         }
         script.requiredCode = requiredCode;
 
@@ -895,10 +973,18 @@ function handleMessage(message, sender, sendResponse) {
 
         const resp = await fetch(updateUrl, { cache: 'no-cache' });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const remoteCode = await resp.text();
+        let remoteCode = await resp.text();
         const remoteMeta = UserscriptEngine.parseUserScriptMeta(remoteCode);
 
         const hasUpdate = compareVersions(remoteMeta.version, script.version) > 0;
+        if (hasUpdate) {
+          const downloadUrl = remoteMeta.downloadURL || script.meta?.downloadURL || script.sourceUrl || updateUrl;
+          if (downloadUrl && downloadUrl !== updateUrl) {
+            const dlResp = await fetch(downloadUrl, { cache: 'no-cache' });
+            if (!dlResp.ok) throw new Error(`Download failed: HTTP ${dlResp.status}`);
+            remoteCode = await dlResp.text();
+          }
+        }
         sendResponse({
           success: true,
           hasUpdate,
@@ -928,6 +1014,17 @@ function handleMessage(message, sender, sendResponse) {
     return false;
   }
 
+  if (action === 'syncPermissionsAndScripts') {
+    (async () => {
+      const allowed = await checkAndReflectUserScriptsPermission();
+      if (allowed) {
+        await syncUserScripts();
+      }
+      sendResponse({ success: true, allowed });
+    })();
+    return true;
+  }
+
   return false;
 }
 
@@ -938,10 +1035,16 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onUserScri
 }
 
 // Listen to storage changes to keep userScripts dynamically in sync and update badges
+let scriptStorageSyncTimer = null;
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === 'local') {
-    if (changes.scripts || changes.settings || changes.scriptStorage) {
+    if (changes.scripts || changes.settings) {
       syncUserScripts();
+    } else if (changes.scriptStorage) {
+      clearTimeout(scriptStorageSyncTimer);
+      scriptStorageSyncTimer = setTimeout(() => {
+        syncUserScripts();
+      }, 400);
     }
     if (changes.settings && changes.settings.newValue?.masterEnabled === false) {
       chrome.tabs.query({}).then(tabs => {
@@ -986,12 +1089,44 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   }
 });
 
+// Check if "Allow User Scripts" / Developer Mode is enabled and update global warning badge
+async function checkAndReflectUserScriptsPermission() {
+  let allowed = false;
+  try {
+    if (typeof chrome !== 'undefined' && chrome.userScripts) {
+      if (typeof chrome.userScripts.getScripts === 'function') {
+        await chrome.userScripts.getScripts();
+      }
+      allowed = true;
+    }
+  } catch (_) {
+    allowed = false;
+  }
+
+  try {
+    if (chrome.action) {
+      if (!allowed) {
+        await chrome.action.setBadgeText({ text: '!' });
+        await chrome.action.setBadgeBackgroundColor({ color: '#d97706' });
+        if (chrome.action.setBadgeTextColor) {
+          await chrome.action.setBadgeTextColor({ color: '#ffffff' });
+        }
+      } else {
+        await chrome.action.setBadgeText({ text: '' });
+      }
+    }
+  } catch (_) {}
+
+  return allowed;
+}
+
 // Lifecycle events
 chrome.runtime.onInstalled.addListener(async () => {
   await initStorage();
   await setupCspRules();
   await initUserScriptsWorld();
   await syncUserScripts();
+  await checkAndReflectUserScriptsPermission();
   setupContextMenus();
 });
 
@@ -999,6 +1134,7 @@ chrome.runtime.onStartup.addListener(async () => {
   await setupCspRules();
   await initUserScriptsWorld();
   await syncUserScripts();
+  await checkAndReflectUserScriptsPermission();
   setupContextMenus();
 });
 
@@ -1007,4 +1143,5 @@ initStorage().then(async () => {
   await setupCspRules();
   await initUserScriptsWorld();
   await syncUserScripts();
+  await checkAndReflectUserScriptsPermission();
 });

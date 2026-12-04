@@ -9,7 +9,7 @@
 </head>
 <body>
   <div class="container">
-    <!-- Header with Master Toggle -->
+    <!-- Header -->
     <header class="app-header">
       <div class="header-brand">
         <div class="brand-logo">
@@ -20,13 +20,25 @@
           <div class="brand-subtitle" id="master-status-text">Active</div>
         </div>
       </div>
-      <div class="header-toggle">
-        <label class="switch" title="Toggle Userscript Engine">
-          <input type="checkbox" id="master-toggle" checked>
-          <span class="slider round"></span>
-        </label>
-      </div>
     </header>
+
+    <!-- Permission Required Banner (shown when "Allow User Scripts" is disabled) -->
+    <div class="permission-banner hidden" id="userscripts-permission-banner">
+      <div class="permission-banner-header">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+          <line x1="12" y1="9" x2="12" y2="13"></line>
+          <line x1="12" y1="17" x2="12.01" y2="17"></line>
+        </svg>
+        <span class="permission-banner-title">Enable "Allow User Scripts"</span>
+      </div>
+      <p class="permission-banner-desc">
+        This extension cannot run userscripts until you enable <strong>Allow User Scripts</strong> (or Developer Mode) in your browser's extension details page.
+      </p>
+      <div class="permission-banner-actions">
+        <button class="permission-banner-btn" id="btn-open-ext-settings">Open Settings</button>
+      </div>
+    </div>
 
     <!-- Quick Action Bar -->
     <div class="action-bar">

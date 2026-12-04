@@ -53,7 +53,7 @@ Compatible with all major browsers: **Chrome, Brave, Edge, Opera, Vivaldi (Chrom
 │   ├── popup.html     # Quick-access popup UI for toggling scripts and fast URL/file installation
 │   └── popup.js       # Popup controller and active tab badge/script management
 │
-├── LICENSE            # MIT License
+├── LICENSE            # Apache License 2.0
 ├── PRIVACY_POLICY.md  # Comprehensive dual-language privacy policy and data governance
 ├── README.md          # Project documentation, feature overview, and installation guide
 └── SECURITY.md        # Security policy, execution safety guidelines, and vulnerability reporting

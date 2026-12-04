@@ -7,7 +7,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (!api) return;
 
   // DOM Elements
-  const masterToggle = document.getElementById('master-toggle');
   const masterStatusText = document.getElementById('master-status-text');
   const btnOpenDashboard = document.getElementById('btn-open-dashboard');
   const btnToggleUrlBox = document.getElementById('btn-toggle-url-box');
@@ -29,11 +28,29 @@ document.addEventListener('DOMContentLoaded', async () => {
   const installedCount = document.getElementById('installed-count');
   const allScriptsList = document.getElementById('all-scripts-list');
   const toast = document.getElementById('toast');
+  const permissionBanner = document.getElementById('userscripts-permission-banner');
+  const btnOpenExtSettings = document.getElementById('btn-open-ext-settings');
 
   let currentTabUrl = '';
   let currentTabHost = '';
   let allScripts = [];
   let currentFetchedScript = null;
+  let userScriptsAllowed = true;
+
+  // Check if "Allow User Scripts" / Developer Mode is enabled in browser settings
+  async function checkUserScriptsPermission() {
+    try {
+      if (!api.userScripts) {
+        return false;
+      }
+      if (typeof api.userScripts.getScripts === 'function') {
+        await api.userScripts.getScripts();
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
 
   // Helper: Show Toast
   function showToast(text, duration = 2000) {
@@ -62,6 +79,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Load state and render
   async function loadAndRender() {
+    userScriptsAllowed = await checkUserScriptsPermission();
+    if (permissionBanner) {
+      permissionBanner.classList.toggle('hidden', userScriptsAllowed);
+    }
+    if (userScriptsAllowed) {
+      api.runtime.sendMessage({ action: 'syncPermissionsAndScripts' }).catch(() => {});
+    }
+
     const data = await api.storage.local.get(['scripts', 'settings']);
     const masterEnabled = data.settings?.masterEnabled !== false;
     allScripts = (data.scripts || []).filter(s => !s.name || !s.name.startsWith('Welcome to Userscript'));
@@ -69,9 +94,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       await api.storage.local.set({ scripts: allScripts });
     }
 
-    // Master switch
-    masterToggle.checked = masterEnabled;
-    if (masterEnabled) {
+    // Status text
+    if (!userScriptsAllowed) {
+      masterStatusText.textContent = 'Setup Required';
+      masterStatusText.classList.add('disabled');
+    } else if (masterEnabled) {
       masterStatusText.textContent = 'Active';
       masterStatusText.classList.remove('disabled');
     } else {
@@ -170,17 +197,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     return el;
   }
 
-  // Master Switch Event
-  masterToggle.addEventListener('change', async (e) => {
-    const isEnabled = e.target.checked;
-    const data = await api.storage.local.get(['settings']);
-    const settings = data.settings || {};
-    settings.masterEnabled = isEnabled;
-    await api.storage.local.set({ settings });
-
-    showToast(isEnabled ? 'Engine Active' : 'Engine Paused');
-    loadAndRender();
-  });
+  // Open Extension Settings button (for enabling "Allow User Scripts")
+  if (btnOpenExtSettings) {
+    btnOpenExtSettings.addEventListener('click', () => {
+      api.tabs.create({ url: `chrome://extensions/?id=${api.runtime.id}` });
+      window.close();
+    });
+  }
 
   // Open Dashboard button
   btnOpenDashboard.addEventListener('click', () => {

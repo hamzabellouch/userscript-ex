@@ -65,6 +65,8 @@ async function initStorage() {
       autoCheckUpdates: true,
       showBadgeCount: true
     };
+  } else if (data.settings.masterEnabled === false) {
+    updates.settings = { ...data.settings, masterEnabled: true };
   }
 
   if (!data.scriptStorage) {
@@ -254,7 +256,10 @@ function buildUserScriptCode(script, initialStorage = {}) {
     const cb = __xmlHttpCallbacks[reqId];
     if (cb) {
       delete __xmlHttpCallbacks[reqId];
-      if (resp && resp.error) {
+      if (resp && resp.timeout) {
+        if (typeof cb.ontimeout === 'function') cb.ontimeout(resp);
+        else if (typeof cb.onerror === 'function') cb.onerror(resp);
+      } else if (resp && resp.error) {
         if (typeof cb.onerror === 'function') cb.onerror(resp);
       } else {
         if (typeof cb.onreadystatechange === 'function') cb.onreadystatechange(resp);
@@ -264,7 +269,7 @@ function buildUserScriptCode(script, initialStorage = {}) {
   });
 
   function GM_xmlhttpRequest(details) {
-    const reqId = 'xhr_' + (++__xmlHttpReqCounter) + '_' + Date.now();
+    const reqId = 'xhr_' + __scriptId + '_' + (++__xmlHttpReqCounter) + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
     __xmlHttpCallbacks[reqId] = details;
     let targetUrl = details.url;
     try {
@@ -363,6 +368,14 @@ function buildUserScriptCode(script, initialStorage = {}) {
 `;
 }
 
+// Serialize storage writes to prevent race conditions on concurrent GM_setValue/GM_deleteValue
+let storageWriteQueue = Promise.resolve();
+function enqueueStorageWrite(fn) {
+  const next = storageWriteQueue.then(fn, fn);
+  storageWriteQueue = next.catch(() => {});
+  return next;
+}
+
 // Unified Message Handler
 api.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const { action } = message;
@@ -420,7 +433,7 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (action === 'setGMValue') {
-    (async () => {
+    enqueueStorageWrite(async () => {
       const { scriptId, key, value } = message;
       if (!scriptId || !key) return sendResponse({ success: false });
       const data = await api.storage.local.get(['scriptStorage']);
@@ -429,12 +442,12 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
       storage[scriptId][key] = value;
       await api.storage.local.set({ scriptStorage: storage });
       sendResponse({ success: true });
-    })();
+    });
     return true;
   }
 
   if (action === 'deleteGMValue') {
-    (async () => {
+    enqueueStorageWrite(async () => {
       const { scriptId, key } = message;
       if (!scriptId || !key) return sendResponse({ success: false });
       const data = await api.storage.local.get(['scriptStorage']);
@@ -444,7 +457,7 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await api.storage.local.set({ scriptStorage: storage });
       }
       sendResponse({ success: true });
-    })();
+    });
     return true;
   }
 
@@ -494,7 +507,11 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
           finalUrl: response.url
         });
       } catch (err) {
-        sendResponse({ error: err.message || 'Request failed' });
+        if (err && err.name === 'AbortError') {
+          sendResponse({ error: 'Request timed out', timeout: true });
+        } else {
+          sendResponse({ error: err.message || 'Request failed' });
+        }
       }
     })();
     return true;
@@ -502,22 +519,21 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (action === 'executeScriptInTab') {
     if (api.scripting && api.scripting.executeScript && sender.tab?.id) {
-      api.scripting.executeScript({
+      const execOptions = {
         target: { tabId: sender.tab.id, frameIds: [sender.frameId || 0] },
+        world: 'MAIN',
         func: (code) => {
           try {
-            const script = document.createElement('script');
-            script.textContent = code;
-            const target = document.head || document.documentElement || document.body;
-            if (target) {
-              target.appendChild(script);
-              script.remove();
-            }
+            (new Function(code))();
           } catch (e) {
             console.error('[Userscript Firefox Scripting Error]:', e);
           }
         },
         args: [message.code]
+      };
+      api.scripting.executeScript(execOptions).catch(() => {
+        delete execOptions.world;
+        return api.scripting.executeScript(execOptions);
       }).catch(err => {
         console.warn('[Userscript Firefox] Scripting fallback failed:', err);
       });
@@ -529,12 +545,17 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (action === 'GM_notification') {
     const { text, title, image } = message;
     if (api.notifications) {
-      api.notifications.create({
+      const notifOpts = {
         type: 'basic',
         iconUrl: image || 'icons/icon-128.png',
         title: title || 'Userscript Notification',
         message: text || ''
-      });
+      };
+      Promise.resolve(api.notifications.create(notifOpts)).catch(() => {
+        if (notifOpts.iconUrl !== 'icons/icon-128.png') {
+          return api.notifications.create({ ...notifOpts, iconUrl: 'icons/icon-128.png' });
+        }
+      }).catch(() => {});
     }
     sendResponse({ success: true });
     return false;
@@ -614,14 +635,14 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
           .replace(/\\u0026/gi, '&');
 
         const meta = UserscriptEngine.parseUserScriptMeta(script.code);
-        let requiredCode = script.requiredCode || [];
-
         const reqUrls = meta.requires || [];
-        const existingUrls = (requiredCode || []).map(r => r.url);
-        const needsFetch = reqUrls.some(u => !existingUrls.includes(u));
+        let requiredCode = (script.requiredCode || []).filter(r => r && reqUrls.includes(r.url));
+        const existingUrls = requiredCode.map(r => r.url);
+        const missingUrls = reqUrls.filter(u => !existingUrls.includes(u));
 
-        if (needsFetch || (reqUrls.length > 0 && requiredCode.length === 0)) {
-          requiredCode = await fetchRequires(reqUrls);
+        if (missingUrls.length > 0) {
+          const fetched = await fetchRequires(missingUrls);
+          requiredCode = [...requiredCode, ...fetched];
         }
 
         const data = await api.storage.local.get(['scripts']);
@@ -752,10 +773,18 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         const resp = await fetch(updateUrl, { cache: 'no-cache' });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const remoteCode = await resp.text();
+        let remoteCode = await resp.text();
         const remoteMeta = UserscriptEngine.parseUserScriptMeta(remoteCode);
 
         const hasUpdate = compareVersions(remoteMeta.version, script.version) > 0;
+        if (hasUpdate) {
+          const downloadUrl = remoteMeta.downloadURL || script.meta?.downloadURL || script.sourceUrl || updateUrl;
+          if (downloadUrl && downloadUrl !== updateUrl) {
+            const dlResp = await fetch(downloadUrl, { cache: 'no-cache' });
+            if (!dlResp.ok) throw new Error(`Download failed: HTTP ${dlResp.status}`);
+            remoteCode = await dlResp.text();
+          }
+        }
         sendResponse({
           success: true,
           hasUpdate,

@@ -122,13 +122,22 @@
         if (target) {
           target.appendChild(scriptEl);
           scriptEl.remove();
-          injectedSuccessfully = true;
+          injectedSuccessfully = Boolean(
+            document.documentElement &&
+            document.documentElement.hasAttribute('data-userscript-run-' + scriptObj.id)
+          );
         } else {
           document.addEventListener('DOMContentLoaded', () => {
             const t = document.head || document.documentElement || document.body;
             if (t) {
               t.appendChild(scriptEl);
               scriptEl.remove();
+            }
+            if (!document.documentElement || !document.documentElement.hasAttribute('data-userscript-run-' + scriptObj.id)) {
+              safeSendMessage({
+                action: 'executeScriptInTab',
+                code: scriptObj.wrappedCode
+              });
             }
           }, { once: true });
           injectedSuccessfully = true;

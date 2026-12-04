@@ -11,7 +11,7 @@
   <div class="app-layout">
     <!-- Sidebar -->
     <aside class="sidebar">
-      <div class="sidebar-brand">
+      <div class="sidebar-brand" id="sidebar-brand-btn" role="button" tabindex="0" title="Add / Install Userscript">
         <div class="brand-icon">
           <img src="icons/icon-48.png" width="28" height="28" style="border-radius: 50%;" alt="Userscript" />
         </div>
@@ -32,15 +32,6 @@
           </svg>
           <span>Installed Scripts</span>
           <span class="nav-badge" id="sidebar-installed-count">0</span>
-        </button>
-
-
-        <button class="nav-item" data-tab="install">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="12" y1="5" x2="12" y2="19"></line>
-            <line x1="5" y1="12" x2="19" y2="12"></line>
-          </svg>
-          <span>Add / Install</span>
         </button>
 
         <button class="nav-item" data-tab="settings">
@@ -280,17 +271,6 @@
           <!-- General Settings -->
           <div class="settings-card">
             <h3 class="settings-card-title">General Preferences</h3>
-            
-            <div class="setting-row">
-              <div class="setting-info">
-                <span class="setting-label">Master Userscript Engine</span>
-                <span class="setting-help">Globally enable or pause all userscripts</span>
-              </div>
-              <label class="switch">
-                <input type="checkbox" id="settings-master-toggle" checked>
-                <span class="slider round"></span>
-              </label>
-            </div>
 
             <div class="setting-row">
               <div class="setting-info">
