@@ -6,8 +6,8 @@ The following versions of **Userscript** are currently supported with security a
 
 | Version | Supported |
 | -------- | --------- |
-| 1.5.x (latest release) | ✅ |
-| < 1.5.0 | ❌ |
+| 1.0.x (latest release) | ✅ |
+| < 1.0.0 | ❌ |
 
 ---
 
@@ -20,7 +20,7 @@ If you discover a security vulnerability, privacy leak, or behavior that could n
 Please ensure that:
 
 - The issue is reproducible.
-- You are using the latest supported release of **Userscript** (v1.5.0+).
+- You are using the latest supported release of **Userscript** (v1.0.0+).
 - The issue is not caused by modified builds, unsupported browser forks, conflicting third-party extensions, or malicious third-party `.user.js` scripts installed manually by the user.
 
 ### How to Report
@@ -34,7 +34,7 @@ When submitting a report, please include:
 
 - Browser name and version (e.g., Chrome 130+, Firefox 132+, Edge 130+)
 - Operating system and version (e.g., Windows 11, macOS Sequoia, Ubuntu 24.04)
-- **Userscript** version (e.g., v1.5.0)
+- **Userscript** version (e.g., v1.0.0)
 - Steps to reproduce the vulnerability
 - Target webpage URL or sample userscript where the issue occurred (if applicable)
 - Console error logs or debug screenshots (if available)
